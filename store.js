@@ -237,9 +237,11 @@
       expenses: [],
       goals: [],
       categories: [],
+      recurring: [],
       settings: { budget: null },
       nextExpenseId: 1,
       nextGoalId: 1,
+      nextRecurringId: 1,
     };
   }
 
@@ -276,6 +278,14 @@
     db.categories = (seed.categories || []).map(c => ({
       name: c.name, kind: c.kind || "expense", keywords: c.keywords || "",
     }));
+    db.recurring = (seed.recurring || []).map(item => ({
+      id: item.id != null ? Number(item.id) : db.nextRecurringId++,
+      name: item.name || "周期账",
+      amount: Number(item.amount) || 0,
+      category: item.category || "其他",
+      day: Number(item.day) || 1,
+      lastPosted: item.lastPosted || item.last_posted || null,
+    }));
     const budget = seed.settings && seed.settings.budget;
     db.settings.budget = budget ? Number(budget) : null;
   }
@@ -285,7 +295,11 @@
       const raw = localStorage.getItem(DB_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.expenses)) return parsed;
+        if (parsed && Array.isArray(parsed.expenses)) {
+          if (!Array.isArray(parsed.recurring)) parsed.recurring = [];
+          if (!parsed.nextRecurringId) parsed.nextRecurringId = 1;
+          return parsed;
+        }
       }
     } catch (e) { /* 损坏就重建 */ }
 
@@ -300,6 +314,91 @@
   }
 
   function round2(n) { return Math.round(n * 100) / 100; }
+
+  /* 周期账：到日子自动记一笔，每月只记一次 */
+  function applyRecurring(db) {
+    const today = todayDate();
+    const key = `${today.getFullYear()}-${pad(today.getMonth() + 1)}`;
+    const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+    let changed = false;
+
+    for (const item of db.recurring || []) {
+      if (item.lastPosted === key) continue;
+      const day = Math.min(Math.max(Number(item.day) || 1, 1), lastDay);
+      if (today.getDate() < day) continue;
+
+      db.expenses.push({
+        id: db.nextExpenseId++,
+        day: `${key}-${pad(day)}`,
+        amount: Number(item.amount) || 0,
+        kind: "expense",
+        category: item.category || "其他",
+        goalId: null,
+        note: item.name || "周期账",
+        raw: `[周期] ${item.name || ""}`,
+        source: "recurring",
+        createdAt: new Date().toISOString(),
+      });
+      item.lastPosted = key;
+      changed = true;
+    }
+    if (changed) saveDB(db);
+  }
+
+  function addRecurring(db, body) {
+    const name = String(body.name || "").trim();
+    const amount = Number(body.amount);
+    const day = Number(body.day);
+    if (!name) throw new Error("名称不能为空");
+    if (!isFinite(amount) || amount <= 0) throw new Error("金额要是大于 0 的有限数字");
+    if (!Number.isInteger(day) || day < 1 || day > 31) throw new Error("日期要填 1–31");
+
+    db.recurring.push({
+      id: db.nextRecurringId++,
+      name,
+      amount: round2(amount),
+      category: body.category || "其他",
+      day,
+      lastPosted: null,
+    });
+    saveDB(db);
+  }
+
+  function deleteRecurring(db, id) {
+    const index = (db.recurring || []).findIndex(item => item.id === Number(id));
+    if (index < 0) throw new Error("没有这条周期账");
+    db.recurring.splice(index, 1);
+    saveDB(db);
+  }
+
+  function quickTemplates(db) {
+    const map = new Map();
+    for (const e of db.expenses) {
+      if (e.kind !== "expense" || !e.note) continue;
+      const key = `${e.category}|${e.note}|${e.amount}`;
+      const item = map.get(key) || { category: e.category, note: e.note, amount: e.amount, count: 0 };
+      item.count += 1;
+      map.set(key, item);
+    }
+    return [...map.values()]
+      .filter(item => item.count >= 2)
+      .sort((a, b) => b.count - a.count || b.amount - a.amount)
+      .slice(0, 5);
+  }
+
+  function backupDays() {
+    try {
+      const raw = localStorage.getItem("ledger_last_backup");
+      if (!raw) return null;
+      const saved = new Date(raw);
+      if (isNaN(saved.getTime())) return null;
+      const today = todayDate();
+      const diff = today - new Date(saved.getFullYear(), saved.getMonth(), saved.getDate());
+      return Math.max(Math.floor(diff / 86400000), 0);
+    } catch (e) {
+      return null;
+    }
+  }
 
   /* ------------------------------------------------------------------ */
   /* 统计                                                                */
@@ -537,6 +636,7 @@
   }
 
   function buildPayload(db, month, limit, offset) {
+    applyRecurring(db);
     const today = todayDate();
     const range = resolveMonth(month, today);
     const [spent, spentCount] = totals(db, range.start, range.end, "expense");
@@ -611,12 +711,66 @@
       recent_total: totalRecords,
       has_more: offset + page.length < totalRecords,
       empty_ledger: db.expenses.length === 0,
+      ledger_total: db.expenses.length,
+      templates: quickTemplates(db),
+      recurring: (db.recurring || []).slice(),
+      backup_days: backupDays(),
       analysis: analyze(db, range),
       model: false,
     };
 
     renderInsights(payload.analysis);
+    renderRecurring(payload.recurring);
     return payload;
+  }
+
+  function renderRecurring(items) {
+    if (typeof document === "undefined") return;
+    const box = document.getElementById("recurringList");
+    if (!box) return;
+    if (!items || !items.length) {
+      box.innerHTML = '<div class="empty">还没有周期账。比如每月 5 号的话费。</div>';
+      return;
+    }
+    box.innerHTML = items.map(item => `
+      <div class="rec-row">
+        <span class="rec-name">${escapeHtml(item.name)}</span>
+        <span class="rec-meta">每月 ${item.day} 号 · ¥${Number(item.amount).toFixed(2)}</span>
+        <button class="ghost" data-recid="${item.id}">删除</button>
+      </div>`).join("");
+  }
+
+  function bindRecurring() {
+    const btn = document.getElementById("recBtn");
+    if (!btn) return;
+
+    btn.addEventListener("click", async () => {
+      const name = document.getElementById("recName").value.trim();
+      const amount = document.getElementById("recAmount").value;
+      const day = document.getElementById("recDay").value;
+      try {
+        const res = await window.fetch("/api/recurring", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "add", name, amount, day }),
+        });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || "添加失败");
+        location.reload();
+      } catch (error) {
+        alert(`添加失败：${error.message}`);
+      }
+    });
+
+    document.getElementById("recurringList").addEventListener("click", async event => {
+      const id = event.target.dataset.recid;
+      if (!id) return;
+      if (!confirm("删除这条周期账？已经记过的不会删除。")) return;
+      await window.fetch("/api/recurring", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", id: Number(id) }),
+      });
+      location.reload();
+    });
   }
 
   function searchEntries(db, keyword, limit) {
@@ -817,6 +971,10 @@
         id: g.id, name: g.name, target: g.target, done: g.done ? 1 : 0, created_at: g.createdAt,
       })),
       categories: db.categories.map(c => ({ name: c.name, kind: c.kind, keywords: c.keywords })),
+      recurring: (db.recurring || []).map(r => ({
+        id: r.id, name: r.name, amount: r.amount, category: r.category,
+        day: r.day, last_posted: r.lastPosted || null,
+      })),
       settings: { budget: db.settings.budget ? String(db.settings.budget) : null },
     };
   }
@@ -831,6 +989,8 @@
       goals: (data.goals || []).filter(g => g && String(g.name || "").trim()
         && isFinite(Number(g.target)) && Number(g.target) > 0),
       categories: (data.categories || []).filter(c => c && c.name),
+      recurring: (data.recurring || []).filter(r => r && r.name
+        && isFinite(Number(r.amount)) && Number(r.amount) > 0),
       settings: data.settings || {},
     };
 
@@ -906,6 +1066,31 @@
         setBudget(db, body.amount);
         return respond({ ok: true, data: buildPayload(db) });
       }
+      if (path === "/api/restore") {
+        const rec = body.record || {};
+        const amount = Number(rec.amount);
+        if (!isFinite(amount) || amount <= 0) return fail("恢复失败");
+        db.expenses.push({
+          id: db.nextExpenseId++,
+          day: parseISO(rec.day) ? rec.day : fmtISO(todayDate()),
+          amount: round2(amount),
+          kind: ["expense", "income", "goal_spend"].includes(rec.kind) ? rec.kind : "expense",
+          category: rec.category || "其他",
+          goalId: rec.goalId != null ? Number(rec.goalId) : null,
+          note: rec.note || "",
+          raw: rec.raw || "",
+          source: "restore",
+          createdAt: new Date().toISOString(),
+        });
+        saveDB(db);
+        return respond({ ok: true, data: buildPayload(db) });
+      }
+      if (path === "/api/recurring") {
+        if (body.action === "add") addRecurring(db, body);
+        else if (body.action === "delete") deleteRecurring(db, body.id);
+        else return fail("未知操作");
+        return respond({ ok: true, data: buildPayload(db) });
+      }
       if (path === "/api/goal") {
         createGoal(db, body.name, body.target);
         return respond({ ok: true, data: buildPayload(db) });
@@ -959,6 +1144,7 @@
     backupBtn.addEventListener("click", () => {
       const text = JSON.stringify(exportJSON(loadDB()), null, 2);
       download(`记账备份-${stamp()}.json`, text, "application/json");
+      try { localStorage.setItem("ledger_last_backup", fmtISO(todayDate())); } catch (e) { /* 忽略 */ }
     });
 
     importBtn.addEventListener("click", () => {
@@ -995,9 +1181,12 @@
 
   if (typeof document !== "undefined") {
     if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", () => { bindDataButtons(); registerSW(); });
+      document.addEventListener("DOMContentLoaded", () => {
+        bindDataButtons(); bindRecurring(); registerSW();
+      });
     } else {
       bindDataButtons();
+      bindRecurring();
       registerSW();
     }
   }

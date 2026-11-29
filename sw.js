@@ -1,4 +1,4 @@
-const CACHE = "ledger-202611291253";
+const CACHE = "ledger-202611291312";
 const ASSETS = ["./", "index.html", "store.js", "seed.js",
                 "manifest.webmanifest", "icon.svg"];
 

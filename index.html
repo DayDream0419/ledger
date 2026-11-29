@@ -137,11 +137,15 @@
                transition:color .15s, border-color .15s, background .15s}
   button.ghost:hover{color:var(--text);border-color:#3a4152;background:rgba(255,255,255,.04)}
   .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);
+         display:flex;align-items:center;gap:10px;
          background:rgba(25,30,41,.96);border:1px solid var(--line);color:var(--text);
          padding:11px 20px;border-radius:12px;font-size:13px;opacity:0;
          box-shadow:0 22px 44px -22px #000;backdrop-filter:blur(10px);
          transition:.25s;pointer-events:none}
-  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto}
+  .toast-action{background:transparent;border:1px solid rgba(94,234,212,.4);
+                color:var(--accent);border-radius:8px;padding:4px 10px;
+                font-size:12px;cursor:pointer;flex:none}
 
   a.ghost{display:inline-block;text-decoration:none;background:transparent;
           border:1px solid var(--line);color:var(--muted);border-radius:10px;
@@ -173,6 +177,20 @@
                line-height:1.7;margin-bottom:6px}
   .advice-item:last-child{margin-bottom:0}
   .advice-item::before{content:"→";position:absolute;left:0;color:var(--accent)}
+
+  .quick{display:flex;gap:8px;overflow-x:auto;margin-top:10px;padding-bottom:2px;
+         scrollbar-width:none}
+  .quick::-webkit-scrollbar{display:none}
+  .quick-chip{flex:none;background:rgba(255,255,255,.04);border:1px solid var(--line);
+              color:var(--text);border-radius:999px;padding:6px 12px;font-size:12px;
+              cursor:pointer;white-space:nowrap;transition:.15s}
+  .quick-chip:hover{border-color:rgba(94,234,212,.45);color:var(--accent)}
+
+  .rec-row{display:flex;align-items:center;gap:10px;padding:10px 0;
+           border-bottom:1px solid rgba(255,255,255,.05);font-size:13px}
+  .rec-row:last-child{border-bottom:0}
+  .rec-name{font-weight:500}
+  .rec-meta{flex:1;color:var(--muted);font-size:12px}
 
   .monthbar{display:flex;align-items:center;justify-content:center;gap:4px;
             width:max-content;margin:0 auto 18px;padding:5px;
@@ -302,13 +320,17 @@
       .grid{display:flex;flex-direction:column;gap:16px}
       .col{display:contents}
       #heroCard{order:1} #budgetCard{order:2} #addCard{order:3} #catsCard{order:4}
-      #trendCard{order:5} #insightCard{order:6} #goalsCard{order:7}
-      #recordsCard{order:8} #categoryCard{order:9}
+      #trendCard{order:5} #insightCard{order:6} #recurringCard{order:7}
+      #goalsCard{order:8} #recordsCard{order:9} #categoryCard{order:10}
     }
     .grid .card{margin-bottom:0}
     #categoryCard .add{flex-wrap:wrap}
     #categoryCard .add input{flex:1 1 45%;min-width:0;max-width:none!important}
     #categoryCard .add button{flex:0 0 auto}
+    #recurringCard .add{flex-wrap:wrap}
+    #recurringCard .add input{flex:1 1 0;min-width:0;max-width:none!important}
+    #recurringCard .add input:first-child{flex:1 1 100%}
+    #recurringCard .add button{flex:0 0 auto}
     </style>
     </head>
 <body>
@@ -384,6 +406,17 @@
     <h2>消费分析</h2>
     <div id="insights"></div>
   </div>
+  <div class="card" id="recurringCard">
+    <h2>周期账</h2>
+    <div id="recurringList"></div>
+    <div class="add" style="margin-top:14px">
+      <input id="recName" placeholder="名称，如 话费" autocomplete="off">
+      <input id="recAmount" placeholder="金额" inputmode="decimal" style="max-width:90px">
+      <input id="recDay" placeholder="每月几号" inputmode="numeric" style="max-width:100px">
+      <button id="recBtn">添加</button>
+    </div>
+    <div class="hint">到了日子打开页面会自动记一笔，每月只记一次。</div>
+  </div>
 <div class="card" id="categoryCard">
     <h2>自定义分类</h2>
     <div id="customCats"></div>
@@ -401,6 +434,7 @@
       <input id="text" placeholder="早饭 8块 / 生活费到账2000 / 昨天打车23.5" autocomplete="off">
       <button id="btn">记一笔</button>
     </div>
+    <div class="quick" id="quickAdd" style="display:none"></div>
     <div class="err" id="err"></div>
     <div class="hint">说「生活费到账 2000」「比赛奖金 500」会自动记成收入；记了收入，上面就直接显示你本月还能花多少。</div>
   </div>
@@ -474,9 +508,17 @@ const CAT_COLORS = {
 };
 const catColor = name => CAT_COLORS[name] || "#94a3b8";
 
-function toast(msg){
-  const t = $('toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(window._tt); window._tt = setTimeout(()=>t.classList.remove('show'), 1800);
+function toast(msg, actionLabel, actionFn, duration){
+  const t = $('toast');
+  t.innerHTML = `<span>${esc(msg)}</span>` +
+    (actionLabel ? ` <button class="toast-action">${esc(actionLabel)}</button>` : '');
+  t.classList.add('show');
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => t.classList.remove('show'), duration || 1800);
+  if (actionLabel && actionFn) {
+    const btn = t.querySelector('.toast-action');
+    if (btn) btn.onclick = () => { t.classList.remove('show'); actionFn(); };
+  }
 }
 
 // 网络/服务异常时别静默失败，至少告诉用户
@@ -565,6 +607,16 @@ function render(d){
   $('statSpent').textContent = fmt(d.spent);
   $('statPool').textContent = fmt(d.pool);
 
+  const quick = $('quickAdd');
+  if (quick){
+    const templates = d.templates || [];
+    quick.style.display = templates.length ? 'flex' : 'none';
+    quick.innerHTML = templates.map(t => {
+      const text = `${t.note} ${t.amount}`;
+      return `<button class="quick-chip" data-quick="${esc(text)}">${esc(t.note)} ${fmt(t.amount)}</button>`;
+    }).join('');
+  }
+
   if (d.prev_total > 0){
     const ch = (d.spent - d.prev_total) / d.prev_total * 100;
     $('statCompare').innerHTML = `较上月 <b class="${ch>=0?'up':'down'}">${ch>=0?'↑':'↓'} ${Math.abs(ch).toFixed(0)}%</b>`;
@@ -625,6 +677,15 @@ function render(d){
 
   $('badge').textContent = d.model ? '本地模型已连接' : '规则模式';
   $('badge').className = 'badge' + (d.model ? ' on' : '');
+
+  try{
+    if (d.ledger_total >= 10 && (d.backup_days === null || d.backup_days > 30)) {
+      if (!sessionStorage.getItem('backupTip')) {
+        sessionStorage.setItem('backupTip', '1');
+        setTimeout(() => toast('很久没备份了，点右上角 ▣ 备份一次', null, null, 4200), 800);
+      }
+    }
+  }catch(e){ /* sessionStorage 不可用就算了 */ }
 }
 
 function renderList(){
@@ -722,6 +783,13 @@ async function add(){
 $('btn').onclick = add;
 $('text').addEventListener('keydown', e => { if(e.key === 'Enter') add(); });
 
+$('quickAdd').addEventListener('click', e => {
+  const value = e.target.dataset.quick;
+  if(!value) return;
+  $('text').value = value;
+  add();
+});
+
 $('onboard').addEventListener('click', e => {
   const example = e.target.dataset.example;
   if(!example) return;
@@ -736,10 +804,28 @@ $('list').addEventListener('click', async e => {
   const id = e.target.dataset.id;
   if(!id) return;
   if(!confirm('删除这条记录？')) return;
+
+  const record = searchResults.find(x => x.id === Number(id))
+    || loadedRecords.find(x => x.id === Number(id))
+    || (state.recent || []).find(x => x.id === Number(id));
+
   const r = await fetch('/api/delete', {method:'POST', headers:{'Content-Type':'application/json'},
                                        body: JSON.stringify({id: Number(id)})});
   const d = await r.json();
-  if(d.ok){ await reload(); toast('已删除'); }
+  if(!d.ok) return;
+
+  await reload();
+  if(record && record.kind !== 'goal_spend'){
+    toast(`已删除「${record.note || record.category}」`, '撤销', async () => {
+      const res = await fetch('/api/restore', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body: JSON.stringify({record})});
+      const data = await res.json();
+      if(data.ok){ await reload(); toast('已恢复'); }
+      else toast(data.error || '恢复失败');
+    }, 5000);
+  } else {
+    toast('已删除');
+  }
 });
 
 function openEdit(id){
