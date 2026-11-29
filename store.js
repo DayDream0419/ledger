@@ -375,6 +375,167 @@
     };
   }
 
+  function analyze(db, range) {
+    if (!range.isCurrent) return null;
+
+    const [spent] = totals(db, range.start, range.end, "expense");
+    const [income] = totals(db, range.start, range.end, "income");
+    const monthRecords = db.expenses.filter(
+      e => e.kind === "expense" && e.day >= range.start && e.day < range.end);
+    if (!monthRecords.length && income === 0) return null;
+
+    const summary = [];
+    const advice = [];
+    const pct = (part, whole) => (whole ? Math.round(part / whole * 100) : 0);
+    const today = todayDate();
+    const lastDay = new Date(range.year, range.mon, 0).getDate();
+
+    // 1. 储蓄率
+    if (income > 0) {
+      const rate = pct(income - spent, income);
+      summary.push({
+        tone: rate >= 20 ? "good" : "info",
+        text: `收入 ¥${income.toFixed(0)}，支出 ¥${spent.toFixed(0)}，攒下 ${rate}%`,
+      });
+      if (rate < 20) {
+        advice.push(`这个月只攒下 ${rate}%，试试生活费到账当天先转出 20% 存起来`);
+      }
+    }
+
+    // 2. 最大类别
+    if (monthRecords.length) {
+      const byCategory = new Map();
+      for (const e of monthRecords) {
+        byCategory.set(e.category, (byCategory.get(e.category) || 0) + e.amount);
+      }
+      const [topName, topAmount] = [...byCategory].sort((a, b) => b[1] - a[1])[0];
+      const share = pct(topAmount, spent);
+      summary.push({
+        tone: share > 50 ? "warn" : "info",
+        text: `主要花在「${topName}」，¥${topAmount.toFixed(0)}（占 ${share}%）`,
+      });
+      if (share > 45 && topName !== "居住") {
+        advice.push(`「${topName}」占了一半以上，可以给它单独定个上限`);
+      }
+    }
+
+    // 3. 周末 vs 工作日
+    const weekday = [];
+    const weekend = [];
+    for (const e of monthRecords) {
+      const day = parseISO(e.day);
+      if (!day) continue;
+      (day.getDay() === 0 || day.getDay() === 6 ? weekend : weekday).push(e.amount);
+    }
+    if (weekday.length >= 2 && weekend.length >= 2) {
+      const avgWeekday = weekday.reduce((a, b) => a + b, 0) / weekday.length;
+      const avgWeekend = weekend.reduce((a, b) => a + b, 0) / weekend.length;
+      if (avgWeekend > avgWeekday * 1.3) {
+        summary.push({
+          tone: "info",
+          text: `周末日均 ¥${avgWeekend.toFixed(0)}，是工作日的 ${(avgWeekend / avgWeekday).toFixed(1)} 倍`,
+        });
+        advice.push("周末出门前先定个数，别让两天花掉一周的量");
+      }
+    }
+
+    // 4. 高频小额
+    const small = monthRecords.filter(
+      e => e.amount <= 30 && ["餐饮", "娱乐"].includes(e.category));
+    if (small.length >= 6) {
+      const avg = small.reduce((a, b) => a + b, 0) / small.length;
+      summary.push({
+        tone: "info",
+        text: `小额消费 ${small.length} 笔，平均每笔 ¥${avg.toFixed(0)}`,
+      });
+      advice.push("小额高频最容易被忽略，把奶茶/外卖控制在每周固定次数试试");
+    }
+
+    // 5. 预算进度
+    const paid = db.settings && db.settings.budget ? Number(db.settings.budget) : 0;
+    const base = paid > 0 ? paid : income;
+    if (base > 0 && spent > 0) {
+      const elapsed = Math.min(today.getDate(), lastDay);
+      const timePct = Math.round(elapsed / lastDay * 100);
+      const used = pct(spent, base);
+      if (used > timePct + 15) {
+        const leftDays = Math.max(lastDay - elapsed, 1);
+        advice.push(
+          `时间过了 ${timePct}%，预算用了 ${used}%，后半程每天控制在 ¥${Math.max((base - spent) / leftDays, 0).toFixed(0)} 以内`);
+      } else if (used < timePct - 15) {
+        summary.push({ tone: "good", text: `预算用了 ${used}%，比时间进度（${timePct}%）慢` });
+      }
+    }
+
+    // 6. 攒钱目标
+    const activeGoals = goalRows(db).filter(g => !g.done);
+    if (activeGoals.length) {
+      const goal = activeGoals[0];
+      if (goal.remaining <= 0) {
+        advice.push(`「${goal.name}」已经攒够了，可以买了`);
+      } else {
+        const monthlySaved = income - spent;
+        summary.push({
+          tone: "info",
+          text: `「${goal.name}」已攒 ${pct(goal.saved, goal.target)}%`,
+        });
+        if (monthlySaved > 0) {
+          const months = Math.ceil(goal.remaining / monthlySaved);
+          if (months > 0 && months <= 24) {
+            advice.push(`按这个月的速度，「${goal.name}」大约还要 ${months} 个月`);
+          }
+        }
+      }
+    }
+
+    // 7. 环比
+    const prevYear = range.mon === 1 ? range.year - 1 : range.year;
+    const prevMon = range.mon === 1 ? 12 : range.mon - 1;
+    const [prevStart, prevEnd] = monthBounds(prevYear, prevMon);
+    const [prevSpent] = totals(db, prevStart, prevEnd, "expense");
+    if (prevSpent > 0 && spent > 0) {
+      const change = Math.round((spent - prevSpent) / prevSpent * 100);
+      if (Math.abs(change) >= 15) {
+        summary.push({
+          tone: change > 0 ? "warn" : "good",
+          text: `支出比上个月${change > 0 ? "多" : "少"}了 ${Math.abs(change)}%`,
+        });
+      }
+    }
+
+    return {
+      summary: summary.slice(0, 4),
+      advice: advice.slice(0, 3),
+    };
+  }
+
+  function escapeHtml(text) {
+    return String(text == null ? "" : text).replace(/[&<>"']/g,
+      ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  }
+
+  function renderInsights(analysis) {
+    if (typeof document === "undefined") return;
+    const card = document.getElementById("insightCard");
+    if (!card) return;
+    const box = document.getElementById("insights");
+    if (!box) return;
+
+    if (!analysis || (!analysis.summary.length && !analysis.advice.length)) {
+      card.style.display = "none";
+      return;
+    }
+
+    card.style.display = "block";
+    const summaryHtml = analysis.summary.map(item =>
+      `<div class="insight ${item.tone}"><i></i><span>${escapeHtml(item.text)}</span></div>`).join("");
+    const adviceHtml = analysis.advice.length
+      ? `<div class="advice">${analysis.advice.map(item =>
+          `<div class="advice-item">${escapeHtml(item)}</div>`).join("")}</div>`
+      : "";
+    box.innerHTML = summaryHtml + adviceHtml;
+  }
+
   function buildPayload(db, month, limit, offset) {
     const today = todayDate();
     const range = resolveMonth(month, today);
@@ -425,7 +586,7 @@
       id: e.id, day: e.day, amount: e.amount, kind: e.kind, category: e.category, note: e.note,
     }));
 
-    return {
+    const payload = {
       month: range.key,
       month_label: range.label,
       is_current: range.isCurrent,
@@ -450,8 +611,12 @@
       recent_total: totalRecords,
       has_more: offset + page.length < totalRecords,
       empty_ledger: db.expenses.length === 0,
+      analysis: analyze(db, range),
       model: false,
     };
+
+    renderInsights(payload.analysis);
+    return payload;
   }
 
   function searchEntries(db, keyword, limit) {

@@ -161,6 +161,19 @@
                       box-shadow:0 -6px 18px -8px rgba(251,191,36,.9)}
   .spark .bar span{font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
 
+  .insight{display:flex;gap:10px;align-items:flex-start;font-size:13px;
+           line-height:1.65;margin-bottom:10px}
+  .insight:last-child{margin-bottom:0}
+  .insight i{width:7px;height:7px;border-radius:50%;margin-top:8px;flex:none;
+             background:var(--accent2);box-shadow:0 0 8px rgba(56,189,248,.5)}
+  .insight.good i{background:#34d399;box-shadow:0 0 8px rgba(52,211,153,.55)}
+  .insight.warn i{background:var(--warn);box-shadow:0 0 8px rgba(251,191,36,.55)}
+  .advice{margin-top:14px;padding-top:14px;border-top:1px dashed rgba(255,255,255,.08)}
+  .advice-item{position:relative;padding-left:16px;font-size:12.5px;color:var(--muted);
+               line-height:1.7;margin-bottom:6px}
+  .advice-item:last-child{margin-bottom:0}
+  .advice-item::before{content:"→";position:absolute;left:0;color:var(--accent)}
+
   .monthbar{display:flex;align-items:center;justify-content:center;gap:4px;
             width:max-content;margin:0 auto 18px;padding:5px;
             border:1px solid var(--line-soft);border-radius:999px;
@@ -289,7 +302,8 @@
       .grid{display:flex;flex-direction:column;gap:16px}
       .col{display:contents}
       #heroCard{order:1} #budgetCard{order:2} #addCard{order:3} #catsCard{order:4}
-      #trendCard{order:5} #goalsCard{order:6} #recordsCard{order:7} #categoryCard{order:8}
+      #trendCard{order:5} #insightCard{order:6} #goalsCard{order:7}
+      #recordsCard{order:8} #categoryCard{order:9}
     }
     .grid .card{margin-bottom:0}
     #categoryCard .add{flex-wrap:wrap}
@@ -365,6 +379,10 @@
 <div class="card" id="trendCard">
     <h2>最近 7 天</h2>
     <div class="spark" id="spark"></div>
+  </div>
+  <div class="card" id="insightCard" style="display:none">
+    <h2>消费分析</h2>
+    <div id="insights"></div>
   </div>
 <div class="card" id="categoryCard">
     <h2>自定义分类</h2>
