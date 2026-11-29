@@ -244,11 +244,12 @@
   }
 
   function normalizeExpense(item, fallbackId) {
+    const kinds = ["expense", "income", "goal_spend"];
     return {
       id: item.id != null ? Number(item.id) : fallbackId,
-      day: item.day,
+      day: parseISO(item.day) ? item.day : fmtISO(todayDate()),
       amount: Number(item.amount) || 0,
-      kind: item.kind || "expense",
+      kind: kinds.includes(item.kind) ? item.kind : "expense",
       category: item.category || "其他",
       goalId: item.goalId != null ? Number(item.goalId)
         : (item.goal_id != null ? Number(item.goal_id) : null),
@@ -448,6 +449,7 @@
       recent: page,
       recent_total: totalRecords,
       has_more: offset + page.length < totalRecords,
+      empty_ledger: db.expenses.length === 0,
       model: false,
     };
   }
@@ -656,8 +658,19 @@
 
   function importJSON(db, data) {
     if (!data || !Array.isArray(data.expenses)) throw new Error("这个文件不像账本备份");
+
+    // 过滤掉明显损坏的行，避免一条脏数据把整页搞崩
+    const clean = {
+      expenses: data.expenses.filter(e => e && parseISO(e.day)
+        && isFinite(Number(e.amount)) && Number(e.amount) > 0),
+      goals: (data.goals || []).filter(g => g && String(g.name || "").trim()
+        && isFinite(Number(g.target)) && Number(g.target) > 0),
+      categories: (data.categories || []).filter(c => c && c.name),
+      settings: data.settings || {},
+    };
+
     const fresh = emptyDB();
-    applySeed(fresh, data);
+    applySeed(fresh, clean);
     db.expenses = fresh.expenses;
     db.goals = fresh.goals;
     db.categories = fresh.categories;
@@ -794,7 +807,8 @@
         reader.onload = () => {
           try {
             const db = loadDB();
-            importJSON(db, JSON.parse(reader.result));
+            const text = String(reader.result || "").replace(/^\uFEFF/, "");
+            importJSON(db, JSON.parse(text));
             location.reload();
           } catch (error) {
             alert(`导入失败：${error.message}`);

@@ -442,6 +442,7 @@ let state = {};
 let loadedRecords = [];
 let hasMore = false;
 let currentSearch = null;
+let searchResults = [];
 const fmt = n => '¥' + Number(n).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
 const esc = s => String(s ?? '').replace(/[&<>"']/g,
   c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -485,6 +486,7 @@ function rowHtml(r){
 }
 
 function renderSearch(keyword, results, truncated){
+  searchResults = results;
   $('listTitle').textContent =
     `搜索「${keyword}」：${results.length} 条${truncated ? '（只显示前 200 条）' : ''}`;
   $('list').innerHTML = results.length
@@ -496,8 +498,7 @@ function renderSearch(keyword, results, truncated){
 function render(d){
   state = d;
   const current = d.is_current;
-  $('onboard').style.display =
-    (current && d.spent === 0 && d.income === 0 && d.recent.length === 0) ? 'block' : 'none';
+  $('onboard').style.display = d.empty_ledger ? 'block' : 'none';
 
   $('monthLabel').textContent = d.month_label;
   $('nextMonth').disabled = current;
@@ -629,6 +630,7 @@ $('moreBtn').onclick = async () => {
 async function load(month){
   if(currentSearch) $('searchInput').value = '';
   currentSearch = null;
+  searchResults = [];
   try{
     const query = month ? `?month=${encodeURIComponent(month)}` : '';
     const r = await fetch('/api/data' + query, {cache:'no-store'});
@@ -723,7 +725,8 @@ $('list').addEventListener('click', async e => {
 });
 
 function openEdit(id){
-  const record = loadedRecords.find(item => item.id === id)
+  const record = searchResults.find(item => item.id === id)
+    || loadedRecords.find(item => item.id === id)
     || (state.recent || []).find(item => item.id === id);
   if(!record || record.kind === 'goal_spend') return;
   state.editing = record;
